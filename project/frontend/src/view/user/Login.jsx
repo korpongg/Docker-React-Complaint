@@ -370,7 +370,7 @@ const Login = () => {
                 <div className="other-system-title">เข้าสู่ระบบอื่น</div>
 
                 <a
-                  href="http://10.1.1.95:3001"
+                  href="https://complaint.thainakarin.co.th/home"
                   target="_blank"
                   rel="noopener noreferrer"
                   className="other-system-link"
