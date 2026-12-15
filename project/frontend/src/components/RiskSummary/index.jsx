@@ -23,8 +23,8 @@ import {
   TableRow,
   Typography,
   Button,
+  TextField,
 } from "@mui/material";
-
 import {
   Activity,
   AlertTriangle,
@@ -53,6 +53,7 @@ const EMPTY_DATA = {
     analyzed: 0,
     completed: 0,
     processing: 0,
+    
   },
   statistics: {
     total: 0,
@@ -67,6 +68,7 @@ const EMPTY_DATA = {
   severityBreakdown: [],
   departmentBreakdown: [],
   followUpItems: [],
+  clinicalRiskBreakdown: [],
 };
 import {
   severityLevels,
@@ -134,6 +136,28 @@ const dateFormat = (value) => {
     year: "numeric",
   });
 };
+
+
+const getTodayInput = () => {
+  const date = new Date();
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+
+  return `${year}-${month}-${day}`;
+};
+
+const getOneYearAgoInput = () => {
+  const date = new Date();
+  date.setFullYear(date.getFullYear() - 1);
+
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+
+  return `${year}-${month}-${day}`;
+};
+
 
 // =====================================================
 // Get risk color by risk code
@@ -626,14 +650,16 @@ function HorizontalBreakdown({
 // Main Dashboard
 // =====================================================
 export default function RiskDashboard() {
-  const [data, setData] = useState(EMPTY_DATA);
-  const [factionId, setFactionId] = useState("");
-  const [departmentId, setDepartmentId] = useState("");
-  const [months, setMonths] = useState(12);
 
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+const [data, setData] = useState(EMPTY_DATA);
+const [factionId, setFactionId] = useState("");
+const [departmentId, setDepartmentId] = useState("");
 
+const [startDate, setStartDate] = useState(getOneYearAgoInput);
+const [endDate, setEndDate] = useState(getTodayInput);
+
+const [loading, setLoading] = useState(true);
+const [error, setError] = useState("");
   const getToken = useCallback(() => {
     try {
       const auth = JSON.parse(localStorage.getItem("auth") || "null");
@@ -643,103 +669,161 @@ export default function RiskDashboard() {
     }
   }, []);
 
-  const fetchDashboard = useCallback(
-    async ({
-      selectedFaction = factionId,
-      selectedDepartment = departmentId,
-      selectedMonths = months,
-    } = {}) => {
-      setLoading(true);
-      setError("");
+const getUserData = useCallback(() => {
+  try {
+    return JSON.parse(localStorage.getItem("userData") || "null");
+  } catch {
+    return null;
+  }
+}, []);
 
-      try {
-        const token = getToken();
-        const params = { months: selectedMonths };
+  
+const fetchDashboard = useCallback(
+  async ({
+    selectedFaction = factionId,
+    selectedDepartment = departmentId,
+    selectedStartDate = startDate,
+    selectedEndDate = endDate,
+  } = {}) => {
+    setLoading(true);
+    setError("");
 
-        if (selectedFaction !== "") {
-          params.factionId = selectedFaction;
-        }
-
-        if (selectedDepartment !== "") {
-          params.departmentId = selectedDepartment;
-        }
-
-        const response = await axios.get(`${apiUrl}/dashboard/risk`, {
-          params,
-          headers: token
-            ? { Authorization: `Bearer ${token}` }
-            : {},
-        });
-console.log(response.data)
-        if (!response.data?.success) {
-          throw new Error(
-            response.data?.message ||
-              "ไม่สามารถโหลดข้อมูล Dashboard ได้",
-          );
-        }
-
-        setData({
-          ...EMPTY_DATA,
-          ...response.data,
-          overview: {
-            ...EMPTY_DATA.overview,
-            ...(response.data.overview || {}),
-          },
-          statistics: {
-            ...EMPTY_DATA.statistics,
-            ...(response.data.statistics || {}),
-          },
-          factions: response.data.factions || [],
-          departments: response.data.departments || [],
-          status: response.data.status || [],
-          monthlyTrend: response.data.monthlyTrend || [],
-          severityBreakdown: response.data.severityBreakdown || [],
-          departmentBreakdown: response.data.departmentBreakdown || [],
-          followUpItems: response.data.followUpItems || [],
-        });
-      } catch (err) {
-        console.error("Risk Dashboard:", err);
-
-        setError(
-          err.response?.data?.message ||
-            err.message ||
-            "เกิดข้อผิดพลาดในการโหลดข้อมูล",
-        );
-      } finally {
-        setLoading(false);
+    try {
+      const token = getToken();
+      const userData = getUserData();
+      console.log('userData')
+console.log(userData)
+      if (!userData) {
+        throw new Error("ไม่พบข้อมูลผู้ใช้งาน กรุณาเข้าสู่ระบบใหม่");
       }
-    },
-    [departmentId, factionId, getToken, months],
+
+      if (!userData.level) {
+        throw new Error("ไม่พบระดับสิทธิ์ของผู้ใช้งาน");
+      }
+
+      if (!selectedStartDate || !selectedEndDate) {
+        throw new Error("กรุณาเลือกวันที่เริ่มต้นและวันที่สิ้นสุด");
+      }
+
+      if (selectedStartDate > selectedEndDate) {
+        throw new Error("วันที่เริ่มต้นต้องไม่มากกว่าวันที่สิ้นสุด");
+      }
+
+      const params = {
+        startDate: selectedStartDate,
+        endDate: selectedEndDate,
+      };
+
+      if (selectedFaction !== "") {
+        params.factionId = selectedFaction;
+      }
+
+      if (selectedDepartment !== "") {
+        params.departmentId = selectedDepartment;
+      }
+
+      const headers = {
+        "x-user-data": encodeURIComponent(JSON.stringify(userData)),
+      };
+
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+
+      const response = await axios.get(`${apiUrl}/dashboard/risk`, {
+        params,
+        headers,
+      });
+
+      console.log(response.data);
+
+      if (!response.data?.success) {
+        throw new Error(
+          response.data?.message || "ไม่สามารถโหลดข้อมูล Dashboard ได้"
+        );
+      }
+
+      setData({
+        ...EMPTY_DATA,
+        ...response.data,
+        overview: {
+          ...EMPTY_DATA.overview,
+          ...(response.data.overview || {}),
+        },
+        statistics: {
+          ...EMPTY_DATA.statistics,
+          ...(response.data.statistics || {}),
+        },
+        factions: response.data.factions || [],
+        departments: response.data.departments || [],
+        status: response.data.status || [],
+        monthlyTrend: response.data.monthlyTrend || [],
+        severityBreakdown: response.data.severityBreakdown || [],
+        generalRiskBreakdown: response.data.generalRiskBreakdown || [],
+        departmentBreakdown: response.data.departmentBreakdown || [],
+        followUpItems: response.data.followUpItems || [],
+        clinicalRiskBreakdown:
+  response.data.clinicalRiskBreakdown || [],
+      });
+    } catch (err) {
+      console.error("Risk Dashboard:", err);
+
+      setError(
+        err.response?.data?.message ||
+          err.message ||
+          "เกิดข้อผิดพลาดในการโหลดข้อมูล"
+      );
+    } finally {
+      setLoading(false);
+    }
+  },
+  [
+    departmentId,
+    factionId,
+    startDate,
+    endDate,
+    getToken,
+    getUserData,
+  ]
+);
+
+useEffect(() => {
+  fetchDashboard();
+}, [fetchDashboard]);
+
+const overview = data.overview || EMPTY_DATA.overview;
+const statistics = data.statistics || EMPTY_DATA.statistics;
+
+const selectedFactionName = useMemo(() => {
+  return (
+    data.factions.find(
+      (item) => String(item.id) === String(factionId)
+    )?.name || "ทุกสังกัด"
   );
+}, [data.factions, factionId]);
+
+const selectedDepartmentName = useMemo(() => {
+  return (
+    data.departments.find(
+      (item) => String(item.id) === String(departmentId)
+    )?.name || "ทุกแผนก"
+  );
+}, [data.departments, departmentId]);
+
+const resetFilters = () => {
+  setFactionId("");
+  setDepartmentId("");
+  setStartDate(getOneYearAgoInput());
+  setEndDate(getTodayInput());
+};
+
 
   useEffect(() => {
     fetchDashboard();
   }, [fetchDashboard]);
 
-  const overview = data.overview || EMPTY_DATA.overview;
-  const statistics = data.statistics || EMPTY_DATA.statistics;
 
-  const selectedFactionName = useMemo(() => {
-    return (
-      data.factions.find(
-        (item) => String(item.id) === String(factionId),
-      )?.name || "ทุกสังกัด"
-    );
-  }, [data.factions, factionId]);
 
-  const selectedDepartmentName = useMemo(() => {
-    return (
-      data.departments.find(
-        (item) => String(item.id) === String(departmentId),
-      )?.name || "ทุกแผนก"
-    );
-  }, [data.departments, departmentId]);
-
-  const resetFilters = () => {
-    setFactionId("");
-    setDepartmentId("");
-    setMonths(12);
-  };
 
   return (
     <Box
@@ -872,136 +956,139 @@ console.log(response.data)
             )}
           </Stack>
 
-          <Box
-            sx={{
-              display: "grid",
-              gridTemplateColumns: {
-                xs: "1fr",
-                sm: "repeat(2, minmax(0, 1fr))",
-                lg: "1.2fr 1.2fr 0.8fr auto",
-              },
-              gap: 1.5,
-              alignItems: "center",
-            }}
-          >
-            <FormControl fullWidth size="small">
-              <InputLabel id="risk-faction-label">สังกัด</InputLabel>
+      
+<Box
+  sx={{
+    display: "grid",
+    gridTemplateColumns: {
+      xs: "1fr",
+      sm: "repeat(2, minmax(0, 1fr))",
+      lg: "1.1fr 1.1fr 1fr 1fr auto",
+    },
+    gap: 1.5,
+    alignItems: "center",
+  }}
+>
+  <FormControl fullWidth size="small">
+    <InputLabel id="risk-faction-label">สังกัด</InputLabel>
 
-              <Select
-                labelId="risk-faction-label"
-                value={factionId}
-                label="สังกัด"
-                onChange={(event) => {
-                  setFactionId(event.target.value);
-                  setDepartmentId("");
-                }}
-              >
-                <MenuItem value="">ทุกสังกัด</MenuItem>
+    <Select
+      labelId="risk-faction-label"
+      value={factionId}
+      label="สังกัด"
+      onChange={(event) => {
+        setFactionId(event.target.value);
+        setDepartmentId("");
+      }}
+    >
+      <MenuItem value="">ทุกสังกัด</MenuItem>
 
-                {data.factions.map((item) => (
-                  <MenuItem key={item.id} value={String(item.id)}>
-                    {item.name}
-                  </MenuItem>
-                ))}
-              </Select>
-            </FormControl>
+      {data.factions.map((item) => (
+        <MenuItem key={item.id} value={String(item.id)}>
+          {item.name}
+        </MenuItem>
+      ))}
+    </Select>
+  </FormControl>
 
-            <FormControl fullWidth size="small">
-              <InputLabel id="risk-department-label">แผนก</InputLabel>
+  <FormControl fullWidth size="small">
+    <InputLabel id="risk-department-label">แผนก</InputLabel>
 
-              <Select
-                labelId="risk-department-label"
-                value={departmentId}
-                label="แผนก"
-                onChange={(event) => {
-                  setDepartmentId(event.target.value);
-                }}
-              >
-                <MenuItem value="">ทุกแผนก</MenuItem>
+    <Select
+      labelId="risk-department-label"
+      value={departmentId}
+      label="แผนก"
+      onChange={(event) => setDepartmentId(event.target.value)}
+    >
+      <MenuItem value="">ทุกแผนก</MenuItem>
 
-                {data.departments.map((item) => (
-                  <MenuItem key={item.id} value={String(item.id)}>
-                    {item.name}
-                  </MenuItem>
-                ))}
-              </Select>
-            </FormControl>
+      {data.departments.map((item) => (
+        <MenuItem key={item.id} value={String(item.id)}>
+          {item.name}
+        </MenuItem>
+      ))}
+    </Select>
+  </FormControl>
 
-            <FormControl fullWidth size="small">
-              <InputLabel id="risk-months-label">ช่วงเวลา</InputLabel>
+  <TextField
+    fullWidth
+    size="small"
+    label="วันที่เริ่มต้น"
+    type="date"
+    value={startDate}
+    onChange={(event) => setStartDate(event.target.value)}
+    InputLabelProps={{ shrink: true }}
+  />
 
-              <Select
-                labelId="risk-months-label"
-                value={months}
-                label="ช่วงเวลา"
-                onChange={(event) => {
-                  setMonths(Number(event.target.value));
-                }}
-              >
-                <MenuItem value={3}>ย้อนหลัง 3 เดือน</MenuItem>
-                <MenuItem value={6}>ย้อนหลัง 6 เดือน</MenuItem>
-                <MenuItem value={9}>ย้อนหลัง 9 เดือน</MenuItem>
-                <MenuItem value={12}>ย้อนหลัง 12 เดือน</MenuItem>
-              </Select>
-            </FormControl>
+  <TextField
+    fullWidth
+    size="small"
+    label="วันที่สิ้นสุด"
+    type="date"
+    value={endDate}
+    onChange={(event) => setEndDate(event.target.value)}
+    InputLabelProps={{ shrink: true }}
+  />
 
-            <Button
-              onClick={resetFilters}
-              variant="outlined"
-              sx={{
-                minHeight: 40,
-                borderColor: COLORS.border,
-                color: COLORS.navy,
-                borderRadius: "10px",
-                textTransform: "none",
-                fontWeight: 700,
-                whiteSpace: "nowrap",
-                "&:hover": {
-                  borderColor: COLORS.green,
-                  bgcolor: COLORS.greenLight,
-                },
-              }}
-            >
-              ล้างตัวกรอง
-            </Button>
-          </Box>
+  <Button
+    onClick={resetFilters}
+    variant="outlined"
+    sx={{
+      minHeight: 40,
+      borderColor: COLORS.border,
+      color: COLORS.navy,
+      borderRadius: "10px",
+      textTransform: "none",
+      fontWeight: 700,
+      whiteSpace: "nowrap",
+      "&:hover": {
+        borderColor: COLORS.green,
+        bgcolor: COLORS.greenLight,
+      },
+    }}
+  >
+    ล้างตัวกรอง
+  </Button>
+</Box>
 
-          <Stack
-            direction="row"
-            spacing={1}
-            useFlexGap
-            flexWrap="wrap"
-            sx={{ mt: 2 }}
-          >
-            <Chip
-              size="small"
-              icon={<Building2 size={14} />}
-              label={selectedFactionName}
-              sx={{
-                bgcolor: COLORS.greenLight,
-                color: "#805D13",
-              }}
-            />
+      
+<Stack
+  direction="row"
+  spacing={1}
+  useFlexGap
+  flexWrap="wrap"
+  sx={{ mt: 2 }}
+>
+  <Chip
+    size="small"
+    icon={<Building2 size={14} />}
+    label={selectedFactionName}
+    sx={{
+      bgcolor: COLORS.greenLight,
+      color: "#805D13",
+    }}
+  />
 
-            <Chip
-              size="small"
-              label={selectedDepartmentName}
-              sx={{
-                bgcolor: "#F1F5F9",
-                color: COLORS.navy,
-              }}
-            />
+  <Chip
+    size="small"
+    label={selectedDepartmentName}
+    sx={{
+      bgcolor: "#F1F5F9",
+      color: COLORS.navy,
+    }}
+  />
 
-            <Chip
-              size="small"
-              icon={<CalendarDays size={14} />}
-              label={`ย้อนหลัง ${months} เดือน`}
-              sx={{
-                bgcolor: COLORS.blueLight,
-                color: COLORS.blue,
-              }}
-            />
-          </Stack>
+  <Chip
+    size="small"
+    icon={<CalendarDays size={14} />}
+    label={`${dateFormat(startDate)} - ${dateFormat(endDate)}`}
+    sx={{
+      bgcolor: COLORS.blueLight,
+      color: COLORS.blue,
+    }}
+  />
+</Stack>
+
         </CardContent>
       </Card>
 
@@ -1244,10 +1331,12 @@ console.log(response.data)
                 <CircularProgress size={28} />
               </Box>
             ) : (
-              <HorizontalBreakdown
-                rows={data.severityBreakdown}
-                nameKey="label"
-              />
+           <HorizontalBreakdown
+  rows={data.clinicalRiskBreakdown}
+  nameKey="label"
+  countKey="count"
+  riskType={true}
+/>
             )}
           </CardContent>
         </Card>
@@ -1393,17 +1482,17 @@ console.log(response.data)
       {/* Footer note */}
       <Divider sx={{ borderColor: COLORS.border, mb: 2 }} />
 
-      <Typography
-        sx={{
-          textAlign: "center",
-          fontSize: "0.76rem",
-          color: COLORS.muted,
-          pb: 1,
-        }}
-      >
-        ข้อมูลที่แสดง: {selectedFactionName} / {selectedDepartmentName} ·
-        ย้อนหลัง {months} เดือน
-      </Typography>
+  <Typography
+  sx={{
+    textAlign: "center",
+    fontSize: "0.76rem",
+    color: COLORS.muted,
+    pb: 1,
+  }}
+>
+  ข้อมูลที่แสดง: {selectedFactionName} / {selectedDepartmentName} ·
+  {dateFormat(startDate)} - {dateFormat(endDate)}
+</Typography>
     </Box>
   );
 }

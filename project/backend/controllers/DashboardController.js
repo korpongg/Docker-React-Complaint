@@ -19,11 +19,32 @@ const toNumber = (value) => {
   return Number.isFinite(number) ? number : 0;
 };
 
+
+const isValidDate = (value) => {
+  if (
+    typeof value !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(value)
+  ) {
+    return false;
+  }
+
+  const [year, month, day] = value.split("-").map(Number);
+
+  const date = new Date(Date.UTC(year, month - 1, day));
+
+  return (
+    date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day
+  );
+};
+
 const getRiskDashboard = async (req, res) => {
   try {
     // ==================================================
     // 1. ตรวจสอบฐานข้อมูล
     // ==================================================
+
     if (!DB_NAME || !/^[a-zA-Z0-9_]+$/.test(DB_NAME)) {
       throw new Error("DB_NAME ไม่ถูกต้องหรือไม่ได้ตั้งค่า");
     }
@@ -31,13 +52,86 @@ const getRiskDashboard = async (req, res) => {
     const db = `[${DB_NAME}]`;
 
     // ==================================================
-    // 2. อ่านตัวกรอง
+    // 2. อ่านข้อมูลผู้ใช้งาน
     // ==================================================
-    const parsedMonths = Number.parseInt(req.query.months, 10);
 
-    const months = [3, 6, 9, 12].includes(parsedMonths)
-      ? parsedMonths
-      : 12;
+    let userData;
+
+    try {
+      const rawUserData = req.headers["x-user-data"];
+
+      if (!rawUserData) {
+        return res.status(401).json({
+          success: false,
+          message: "ไม่พบข้อมูลผู้ใช้งาน กรุณาเข้าสู่ระบบใหม่",
+        });
+      }
+
+      userData = JSON.parse(
+        decodeURIComponent(String(rawUserData))
+      );
+    } catch (error) {
+      return res.status(401).json({
+        success: false,
+        message: "ข้อมูลผู้ใช้งานไม่ถูกต้อง",
+      });
+    }
+
+    const accessLevel = Number(userData.level);
+    const userDepID = Number(userData.DepID);
+    const userAffID = Number(userData.AffID);
+
+    if (![1, 2, 3].includes(accessLevel)) {
+      return res.status(403).json({
+        success: false,
+        message: "ไม่พบระดับสิทธิ์การเข้าถึงข้อมูล",
+      });
+    }
+
+    if (
+      accessLevel === 1 &&
+      (!Number.isSafeInteger(userDepID) || userDepID <= 0)
+    ) {
+      return res.status(403).json({
+        success: false,
+        message: "ไม่พบข้อมูลแผนกของผู้ใช้งาน",
+      });
+    }
+
+    if (
+      accessLevel === 2 &&
+      (!Number.isSafeInteger(userAffID) || userAffID <= 0)
+    ) {
+      return res.status(403).json({
+        success: false,
+        message: "ไม่พบข้อมูลสังกัดของผู้ใช้งาน",
+      });
+    }
+
+    // ==================================================
+    // 3. อ่านตัวกรองวันที่
+    // ==================================================
+
+    const startDate = req.query.startDate;
+    const endDate = req.query.endDate;
+
+    if (!isValidDate(startDate) || !isValidDate(endDate)) {
+      return res.status(400).json({
+        success: false,
+        message: "กรุณาระบุวันที่เริ่มต้นและวันที่สิ้นสุดให้ถูกต้อง",
+      });
+    }
+
+    if (startDate > endDate) {
+      return res.status(400).json({
+        success: false,
+        message: "วันที่เริ่มต้นต้องไม่มากกว่าวันที่สิ้นสุด",
+      });
+    }
+
+    // ==================================================
+    // 4. อ่านตัวกรองสังกัด / แผนก
+    // ==================================================
 
     const factionId =
       req.query.factionId !== undefined &&
@@ -78,9 +172,13 @@ const getRiskDashboard = async (req, res) => {
     }
 
     // ==================================================
-    // 3. Replacements ใช้ร่วมกัน
+    // 5. เตรียม Replacements
     // ==================================================
-    const filterReplacements = {};
+
+    const filterReplacements = {
+      startDate,
+      endDate,
+    };
 
     if (factionId !== null) {
       filterReplacements.factionId = factionId;
@@ -90,15 +188,18 @@ const getRiskDashboard = async (req, res) => {
       filterReplacements.departmentId = departmentId;
     }
 
-    const commonReplacements = {
-      ...filterReplacements,
-      months,
-    };
+    if (accessLevel === 1) {
+      filterReplacements.userDepID = userDepID;
+    }
+
+    if (accessLevel === 2) {
+      filterReplacements.userAffID = userAffID;
+    }
 
     // ==================================================
-    // 4. ตัวกรองสังกัด / แผนก
-    // ใช้ person_complaint เฉพาะตอนเลือกตัวกรอง
+    // 6. ตัวกรองสังกัด / แผนกที่เลือก
     // ==================================================
+
     let personFilter = "";
 
     if (factionId !== null) {
@@ -127,115 +228,155 @@ const getRiskDashboard = async (req, res) => {
       `
       : "";
 
-    // ใช้ Complaints เป็นตารางหลักทุก Query
-    const baseWhere = `
-      ISNULL(CONVERT(VARCHAR(20), c.formstatus), '') <> '3'
-      ${personFilterCondition}
-    `;
-
     // ==================================================
-    // 5. ตัวกรองวันที่รายเดือน
-    // ฐาน Complaint ใช้คอลัมน์ [date]
-    // ==================================================
-    const dateFilter = `
-      c.[date] >= DATEADD(
-        MONTH,
-        1 - :months,
-        DATEFROMPARTS(
-          YEAR(GETDATE()),
-          MONTH(GETDATE()),
-          1
-        )
-      )
-      AND c.[date] < DATEADD(
-        MONTH,
-        1,
-        DATEFROMPARTS(
-          YEAR(GETDATE()),
-          MONTH(GETDATE()),
-          1
-        )
-      )
-    `;
-
-    // ==================================================
-    // 6. KPI / OVERVIEW
+    // 7. ตัวกรองสิทธิ์การเข้าถึงข้อมูล
     //
-    // ไม่ใช่ข้อร้องเรียน: status = 0
-    // สถานะอื่น: ใช้ risk เป็นตัวแบ่งกลุ่ม
-    // ไม่เอารายการ status = 0 ไปนับซ้ำในกลุ่ม risk
+    // Level 1 = แผนกตัวเอง
+    // Level 2 = ทุกแผนกในสังกัดตัวเอง
+    // Level 3 = ทุกข้อมูล
+    //
+    // ใช้ Complaints.deptrelate
+    // เชื่อมกับ department.id และ department.relateid
     // ==================================================
-const overviewRows = await sequelize.query(
-  `
-    SELECT
-      COUNT(*) AS total,
 
-      -- ไม่ใช่ข้อร้องเรียน: ต้องตรวจ status ก่อน risk
-      SUM(
+    let accessScope = "1 = 1";
+
+    if (accessLevel === 1) {
+      accessScope = `
+        dFilter.id = :userDepID
+      `;
+    } else if (accessLevel === 2) {
+      accessScope = `
+        dFilter.relateid = :userAffID
+      `;
+    }
+
+
+let permissionFilter = "";
+
+if (accessLevel !== 3) {
+  permissionFilter = `
+    AND EXISTS (
+      SELECT 1
+      FROM ${db}.dbo.RiskManagement AS rmFilter
+      CROSS APPLY OPENJSON(
         CASE
-          WHEN CONVERT(VARCHAR(20), c.status) = '0'
-          THEN 1 ELSE 0
+          WHEN ISJSON(rmFilter.deptrelate) = 1
+          THEN rmFilter.deptrelate
+          ELSE '[]'
         END
-      ) AS notComplaint,
+      ) AS depJson
+      INNER JOIN ${db}.dbo.department AS dFilter
+        ON dFilter.id = TRY_CONVERT(INT, depJson.value)
+      WHERE
+        rmFilter.reportid = c.reportid
+        AND ${accessScope}
+    )
+  `;
+}
 
-      -- ข้อร้องเรียนใหม่: fallback ไป riskStatuses.null
-      SUM(
-        CASE
-          WHEN ISNULL(CONVERT(VARCHAR(20), c.status), '') <> '0'
-            AND (
-              c.risk IS NULL
-              OR TRY_CONVERT(INT, c.risk) NOT IN (1, 2, 3, 4)
-            )
-          THEN 1 ELSE 0
-        END
-      ) AS pending,
 
-      -- รอรับเรื่อง / รอดำเนินการ
-      SUM(
-        CASE
-          WHEN ISNULL(CONVERT(VARCHAR(20), c.status), '') <> '0'
-            AND TRY_CONVERT(INT, c.risk) = 1
-          THEN 1 ELSE 0
-        END
-      ) AS waitingResponse,
+    // ==================================================
+    // 8. ตัวกรองวันที่
+    //
+    // ใช้วันที่เริ่มต้นแบบรวมวันแรก
+    // และวันที่สิ้นสุดแบบรวมวันสุดท้าย
+    // ==================================================
 
-      -- ตอบกลับแล้ว
-      SUM(
-        CASE
-          WHEN ISNULL(CONVERT(VARCHAR(20), c.status), '') <> '0'
-            AND TRY_CONVERT(INT, c.risk) = 2
-          THEN 1 ELSE 0
-        END
-      ) AS responded,
+    const dateFilter = `
+      c.[date] >= TRY_CONVERT(DATE, :startDate)
+      AND c.[date] < DATEADD(
+        DAY,
+        1,
+        TRY_CONVERT(DATE, :endDate)
+      )
+    `;
 
-      -- วิเคราะห์แล้ว
-      SUM(
-        CASE
-          WHEN ISNULL(CONVERT(VARCHAR(20), c.status), '') <> '0'
-            AND TRY_CONVERT(INT, c.risk) = 3
-          THEN 1 ELSE 0
-        END
-      ) AS analyzed,
+    // ==================================================
+    // 9. เงื่อนไขกลาง ใช้ร่วมกันทุก Query
+    // ==================================================
 
-      -- เสร็จสิ้น
-      SUM(
-        CASE
-          WHEN ISNULL(CONVERT(VARCHAR(20), c.status), '') <> '0'
-            AND TRY_CONVERT(INT, c.risk) = 4
-          THEN 1 ELSE 0
-        END
-      ) AS completed
+const baseWhere = `
+  ISNULL(CONVERT(VARCHAR(20), c.formstatus), '') <> '3'
 
-    FROM [${DB_NAME}].dbo.Complaints c
-    WHERE
-      ISNULL(CONVERT(VARCHAR(20), c.formstatus), '') <> '3'
-      ${personFilterCondition}
-  `,
-  {
-    replacements: filterReplacements,
-    type: QueryTypes.SELECT,
-  }
-);
+  AND c.deleteAt IS NULL
+
+  AND ${dateFilter}
+
+  ${permissionFilter}
+
+  ${personFilterCondition}
+`;
+
+    // ==================================================
+    // 10. KPI / OVERVIEW
+    // ==================================================
+
+    const overviewRows = await sequelize.query(
+      `
+        SELECT
+          COUNT(*) AS total,
+
+          SUM(
+            CASE
+              WHEN CONVERT(VARCHAR(20), c.status) = '0'
+              THEN 1 ELSE 0
+            END
+          ) AS notComplaint,
+
+          SUM(
+            CASE
+              WHEN ISNULL(CONVERT(VARCHAR(20), c.status), '') <> '0'
+                AND (
+                  c.risk IS NULL
+                  OR TRY_CONVERT(INT, c.risk) NOT IN (1, 2, 3, 4)
+                )
+              THEN 1 ELSE 0
+            END
+          ) AS pending,
+
+          SUM(
+            CASE
+              WHEN ISNULL(CONVERT(VARCHAR(20), c.status), '') <> '0'
+                AND TRY_CONVERT(INT, c.risk) = 1
+              THEN 1 ELSE 0
+            END
+          ) AS waitingResponse,
+
+          SUM(
+            CASE
+              WHEN ISNULL(CONVERT(VARCHAR(20), c.status), '') <> '0'
+                AND TRY_CONVERT(INT, c.risk) = 2
+              THEN 1 ELSE 0
+            END
+          ) AS responded,
+
+          SUM(
+            CASE
+              WHEN ISNULL(CONVERT(VARCHAR(20), c.status), '') <> '0'
+                AND TRY_CONVERT(INT, c.risk) = 3
+              THEN 1 ELSE 0
+            END
+          ) AS analyzed,
+
+          SUM(
+            CASE
+              WHEN ISNULL(CONVERT(VARCHAR(20), c.status), '') <> '0'
+                AND TRY_CONVERT(INT, c.risk) = 4
+              THEN 1 ELSE 0
+            END
+          ) AS completed
+
+        FROM ${db}.dbo.Complaints AS c
+
+        WHERE ${baseWhere}
+      `,
+      {
+        replacements: filterReplacements,
+        type: QueryTypes.SELECT,
+      }
+    );
+
     const overviewRow = overviewRows[0] || {};
 
     const overview = {
@@ -255,9 +396,9 @@ const overviewRows = await sequelize.query(
       overview.analyzed;
 
     // ==================================================
-    // 7. แนวโน้มรายเดือน
-    // ใช้ c.[date] ทุกตำแหน่ง
+    // 11. แนวโน้มรายเดือน
     // ==================================================
+
     const monthlyRows = await sequelize.query(
       `
         SELECT
@@ -272,7 +413,6 @@ const overviewRows = await sequelize.query(
         FROM ${db}.dbo.Complaints AS c
 
         WHERE ${baseWhere}
-          AND ${dateFilter}
 
         GROUP BY
           YEAR(c.[date]),
@@ -283,7 +423,7 @@ const overviewRows = await sequelize.query(
           MONTH(c.[date])
       `,
       {
-        replacements: commonReplacements,
+        replacements: filterReplacements,
         type: QueryTypes.SELECT,
       }
     );
@@ -302,32 +442,43 @@ const overviewRows = await sequelize.query(
     );
 
     const monthlyTrend = [];
-    const now = new Date();
 
-    for (let i = months - 1; i >= 0; i -= 1) {
-      const date = new Date(
-        now.getFullYear(),
-        now.getMonth() - i,
-        1
-      );
+    const start = new Date(`${startDate}T00:00:00`);
+    const end = new Date(`${endDate}T00:00:00`);
 
-      const year = date.getFullYear();
-      const month = String(date.getMonth() + 1).padStart(2, "0");
+    const currentMonth = new Date(
+      start.getFullYear(),
+      start.getMonth(),
+      1
+    );
+
+    const lastMonth = new Date(
+      end.getFullYear(),
+      end.getMonth(),
+      1
+    );
+
+    while (currentMonth <= lastMonth) {
+      const year = currentMonth.getFullYear();
+      const month = String(currentMonth.getMonth() + 1).padStart(2, "0");
       const key = `${year}-${month}`;
 
       monthlyTrend.push({
         month: key,
-        label: date.toLocaleDateString("th-TH", {
+        label: currentMonth.toLocaleDateString("th-TH", {
           month: "short",
           year: "2-digit",
         }),
         total: monthlyMap.get(key) || 0,
       });
+
+      currentMonth.setMonth(currentMonth.getMonth() + 1);
     }
 
     // ==================================================
-    // 8. สรุปสถานะ
+    // 12. สรุปสถานะ
     // ==================================================
+
     const statusBreakdown = [
       {
         key: "pending",
@@ -362,8 +513,9 @@ const overviewRows = await sequelize.query(
     ];
 
     // ==================================================
-    // 9. ประเภทข้อมูล
+    // 13. ประเภทข้อมูล
     // ==================================================
+
     const severityBreakdown = await sequelize.query(
       `
         SELECT
@@ -392,10 +544,10 @@ const overviewRows = await sequelize.query(
       }
     );
 
-
-       // ==================================================
-    // 9. ประเภทข้อมูล
     // ==================================================
+    // 14. ระดับความเสี่ยงทั่วไป
+    // ==================================================
+
     const generalRiskBreakdown = await sequelize.query(
       `
         SELECT
@@ -423,11 +575,11 @@ const overviewRows = await sequelize.query(
         type: QueryTypes.SELECT,
       }
     );
+
     // ==================================================
-    // 10. สรุปตามแผนกและสังกัด
-    // Complaints เป็นตารางหลัก
-    // person_complaint ใช้เฉพาะข้อมูลแผนก/สังกัด
+    // 15. สรุปตามแผนกและสังกัด
     // ==================================================
+
     const departmentBreakdown = await sequelize.query(
       `
         SELECT TOP 10
@@ -476,10 +628,9 @@ const overviewRows = await sequelize.query(
     );
 
     // ==================================================
-    // 11. รายการติดตาม
-    // Complaints เป็นแหล่งสถานะหลัก
-    // RiskManagement ใช้เฉพาะวันครบกำหนดตอบกลับ
+    // 16. รายการติดตาม
     // ==================================================
+
     const followUpRows = await sequelize.query(
       `
         SELECT TOP 20
@@ -500,8 +651,8 @@ const overviewRows = await sequelize.query(
 
             FROM OPENJSON(
               CASE
-                WHEN ISJSON(c.deptrelate) = 1
-                THEN c.deptrelate
+              WHEN ISJSON(rm.deptrelate) = 1
+THEN rm.deptrelate
                 ELSE '[]'
               END
             ) AS depJson2
@@ -567,13 +718,28 @@ const overviewRows = await sequelize.query(
     }));
 
     // ==================================================
-    // 12. Dropdown สังกัด
+    // 17. Dropdown สังกัด
     // ==================================================
+
     const factions = FACTION_OPTIONS;
 
     // ==================================================
-    // 13. Dropdown แผนก
+    // 18. Dropdown แผนก
+    // จำกัดตัวเลือกตามสิทธิ์ผู้ใช้งาน
     // ==================================================
+
+    let departmentAccessFilter = "1 = 1";
+
+    if (accessLevel === 1) {
+      departmentAccessFilter = `
+        d.id = :userDepID
+      `;
+    } else if (accessLevel === 2) {
+      departmentAccessFilter = `
+        d.relateid = :userAffID
+      `;
+    }
+
     let departmentOptionsFilter = "";
 
     if (factionId !== null) {
@@ -596,13 +762,18 @@ const overviewRows = await sequelize.query(
 
         FROM ${db}.dbo.department AS d
 
-        WHERE EXISTS (
-          SELECT 1
-          FROM ${db}.dbo.person_complaint AS pc
+        WHERE
+          ${departmentAccessFilter}
 
-          WHERE TRY_CONVERT(INT, pc.department) = d.id
-          ${departmentOptionsFilter}
-        )
+          AND EXISTS (
+            SELECT 1
+
+            FROM ${db}.dbo.person_complaint AS pc
+
+            WHERE TRY_CONVERT(INT, pc.department) = d.id
+
+            ${departmentOptionsFilter}
+          )
 
         ORDER BY d.name
       `,
@@ -613,8 +784,9 @@ const overviewRows = await sequelize.query(
     );
 
     // ==================================================
-    // 14. Statistics
+    // 19. Statistics
     // ==================================================
+
     const statistics = {
       total: overview.total,
       processing: overview.processing,
@@ -623,13 +795,15 @@ const overviewRows = await sequelize.query(
     };
 
     // ==================================================
-    // 15. ส่ง Response
+    // 20. ส่ง Response
     // ==================================================
+
     return res.json({
       success: true,
 
       filters: {
-        months,
+        startDate,
+        endDate,
         factionId,
         departmentId,
       },
